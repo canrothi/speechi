@@ -1,0 +1,38 @@
+Speechi: speech to text and voice commands for the Mac
+For Macs with Apple Silicon (M1 or newer) and macOS 14 or later.
+
+1. COPY THE APP
+   Drag Speechi to the Applications folder in this window.
+   Without admin rights: open your home folder in the Finder (Shift+Cmd+H), make a folder
+   named "Applications" if there is none, and drag Speechi there.
+
+2. OPEN IT THE FIRST TIME
+   macOS blocks the first start, because the app is not notarized by Apple.
+   Open Speechi once and close the message. Then open System Settings > Privacy & Security,
+   scroll down to the note about Speechi and click "Open Anyway".
+   macOS may ask for the password of an administrator. If you have no admin rights, ask your IT.
+
+3. PERMISSIONS AND DOWNLOADS
+   A window opens. It shows the download of the speech model (about 0.9 GB, once), the shortcuts
+   and three permissions:
+     Microphone         to hear you
+     Accessibility      to notice the shortcuts and to put the text where you type
+     Screen Recording   only for command mode, to see the screen
+   Later you find this window and the Settings in the menu of Speechi's icon in the menu bar.
+
+TRANSLATION AND COMMAND MODE need Claude Code, Codex or Google Antigravity (agy), installed and
+signed in with your own account, and the internet. Choose which one in Settings; it also shows a
+warning about Google's terms. Dictation works without them.
+
+WHERE YOUR DATA GOES
+   Dictation runs on your Mac, and Speechi sends no usage data to anyone.
+   "Keep dictation recordings and texts" in Settings is off on a new installation. A recording
+   is then deleted as soon as its text is there. One that failed stays for a Retry until Speechi
+   starts again, at most about a day while it runs. The logs in ~/.speechi hold times and states,
+   no texts. With the setting on, recordings and texts stay in ~/.speechi on your Mac.
+   For a translation, the text of what you say goes to Claude, Codex or Google (Antigravity), under
+   your own account and their rules; the sound stays on your Mac. Speechi asks once before that.
+   In command mode, your spoken request and what is on your screen go there in the same way.
+   Speechi asks Claude and Codex to save nothing on your Mac. Antigravity always saves: in a
+   private folder that Speechi deletes afterwards, or at its next start after a crash.
+   The speech model is downloaded from Hugging Face, without a login.

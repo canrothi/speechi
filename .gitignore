@@ -1,0 +1,5 @@
+Speechi.app/
+.DS_Store
+*.profraw
+__pycache__/
+dist/
