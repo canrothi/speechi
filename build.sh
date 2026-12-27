@@ -3,7 +3,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
-VERSION="1.2"
+VERSION="1.2.1"
 BUNDLE_ID="app.speechi.mac"  # macOS ties the permissions and the saved settings to this name
 MACOS_MIN="14.0"
 

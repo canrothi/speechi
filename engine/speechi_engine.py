@@ -534,6 +534,23 @@ class SpeechModels:
         except Exception as error: note(f"Whisper preload failed: {error_name(error)}")
 
 
+_microphones: list[Any] = []  # the streams that may still be open
+
+
+def open_microphone(callback):
+    """A stream of 20 ms mono float blocks from the default microphone; `controller.lock` is held.
+
+    PortAudio reads the list of devices only when it starts: after headphones were unplugged it still opens them, and fails
+    (PaErrorCode -9986, 2026-12-27). So it starts again here, unless a stream is open: that would close it.
+    """
+    import sounddevice as sd
+    _microphones[:] = [stream for stream in _microphones if not stream.closed]
+    if not _microphones: sd._terminate(); sd._initialize()
+    stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=320, latency="low", callback=callback)
+    _microphones.append(stream)
+    return stream
+
+
 class CaptureSession:
     SENTINEL = object()
     def __init__(self, controller: "Controller", job: dict[str, Any]):
@@ -545,9 +562,7 @@ class CaptureSession:
         self.thread = threading.Thread(target=self._run, name="speechi-capture", daemon=True)
 
     def start(self) -> None:
-        import sounddevice as sd
-        self.stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=320,
-                                     latency="low", callback=self._callback)
+        self.stream = open_microphone(self._callback)
         self.thread.start()
         self.stream.start()
 
@@ -596,9 +611,7 @@ class MicrophoneSource:
         self.on_block, self.stream = on_block, None
 
     def start(self) -> None:
-        import sounddevice as sd
-        self.stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=320,
-                                     latency="low", callback=self._callback)
+        self.stream = open_microphone(self._callback)
         self.stream.start()
 
     def _callback(self, indata, frames, time_info, status) -> None:
