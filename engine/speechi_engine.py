@@ -24,6 +24,7 @@ if __name__ == "__main__": sys.excepthook = lambda kind, error, trace: note(f"st
 import atexit
 import contextlib
 import errno
+import gzip
 import hashlib
 import json
 import os
@@ -66,6 +67,28 @@ WHISPER_CHECKSUMS = {
     "ggml-tiny-q8_0.bin": (43537433, "c2085835d3f50733e2ff6e4b41ae8a2b8d8110461e18821b09a15c40c42d1cca"),
 }
 NATIVE_LIB = Path(__file__).resolve().parent / "libspeechi_whisper.dylib"
+# TinyASR (GPL-3.0-or-later). build.sh puts the library, its Turkish model and its pause detector next to this file; without them
+# TinyASR does not exist for the engine or in Settings.
+TINYASR = "TelegramMessenger/TinyASR"
+TINYASR_LIB = NATIVE_LIB.with_name("libspeechi_tinyasr.dylib")
+TINYASR_THREADS = 4
+TINYASR_REVISION = "7a22af6ecb5b28aab96afb92be6b528b079a4d7d"
+# Its models for the other languages of Settings, downloaded when one is chosen: file -> (languages, size, SHA-256) at that revision.
+# English is in several; the authors measure it with the one of Russian.
+TINYASR_PACKS = {
+    "ar": ("ar", 31288180, "ab77dcb6a17fd2b4b0d0ecf1534f6b1147ab28dbabcd6e5a4c4340bdd5eeb4e3"),
+    "el": ("el", 35845004, "d3f8672c1908d2bcc34c92ee33b32ea89deea0c0e94559b923d5b4a7f3cc2361"),
+    "en-es-it-pt": ("es it pt", 32201841, "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20"),
+    "en-ru-uk": ("en ru", 33400935, "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53"),
+    "fr-de": ("fr de", 32274593, "bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226"),
+    "hi-mr-ur": ("hi", 31845582, "e3e961db0dfb0fc7508b70015280a1e7aae97d5a458840ca08b7d475e59a94ed"),
+    "ja": ("ja", 38764152, "a45ae9ceefd835f445129186d305162ee40a2c7603b2c8bd762e4a51cbb303d7"),
+    "ko": ("ko", 37771646, "90628502ceb88b0d06f7d47a0d01f2a2c5be7ff5df940050c8a58837396a24f0"),
+    "nl-sv-no-da-is-af": ("nl sv", 38278216, "f3953e13b986071c11fc333ae6d9ca973fc0a67e9364fb5203e4ac7082e8d234"),
+    "pl-cs-sk": ("pl cs", 31813763, "66ecf9a7b787e9dc77e8b1eb56357e38f309101ea8c531825b34961f8da891fd"),
+    "zh": ("zh", 37248428, "533cd1ccf30fc6f4e0308dfa81f80f0323bacc51a927c1850a24e7a8e176bb59"),
+}
+TINYASR_PACK = {language: name for name, (languages, *_) in TINYASR_PACKS.items() for language in languages.split()}
 IDLE_POLL_SECONDS = 30
 COMMAND_IDLE_SECONDS = 120  # command mode turns itself off after this long without speech
 COMMAND_STALL_SECONDS = 3
@@ -96,12 +119,13 @@ LANGUAGE_CODE_BY_CASEFOLD.update({code: code for code in LANGUAGE_CODES.values()
 def normalized_config(raw: dict[str, Any]) -> dict[str, Any]:
     """What the engine uses of config.json; other keys, of the app or of older versions, are ignored."""
     configured_model = str(raw.get("asrModel", ASR_MODEL))[:200]
-    if configured_model not in WHISPER_MODELS:
+    if configured_model not in WHISPER_MODELS and not (configured_model == TINYASR and TINYASR_LIB.exists()):
         configured_model = ASR_MODEL
     language = str(raw.get("asrLanguage", DEFAULT_ASR_LANGUAGE))[:40].casefold()
     if language != "auto":
         language = LANGUAGE_CODE_BY_CASEFOLD.get(language, "")
         if language not in WHISPER_LANGUAGES: language = DEFAULT_ASR_LANGUAGE
+    elif configured_model == TINYASR: language = DEFAULT_ASR_LANGUAGE  # it has to be told the language
 
     def integer(key, default, low, high):
         try: return min(high, max(low, int(raw.get(key, default))))
@@ -430,7 +454,7 @@ def fetch_file(repo: str, revision: str, name: str, size: int, sha256: str, repo
     from huggingface_hub.file_download import http_get
     target = cached_file(repo, revision, name)
     if has_file(target, size): return
-    blob = target.parents[2] / "blobs" / sha256; partial = blob.with_name(f"{sha256}.speechi-partial")
+    blob = cached_file(repo, revision, "").parents[1] / "blobs" / sha256; partial = blob.with_name(f"{sha256}.speechi-partial")
     blob.parent.mkdir(parents=True, exist_ok=True); target.parent.mkdir(parents=True, exist_ok=True)
     if not has_file(blob, size):
         if file_size(partial) > size: partial.unlink()
@@ -441,7 +465,7 @@ def fetch_file(repo: str, revision: str, name: str, size: int, sha256: str, repo
         with partial.open("rb") as handle: is_right = hashlib.file_digest(handle, "sha256").hexdigest() == sha256
         if not is_right: partial.unlink(); raise RuntimeError("The downloaded file was damaged. Please try again.")
         os.replace(partial, blob)
-    link = target.with_name(f"{name}.speechi-link"); link.unlink(missing_ok=True)
+    link = target.with_name(f"{target.name}.speechi-link"); link.unlink(missing_ok=True)
     link.symlink_to(os.path.relpath(blob, target.parent)); os.replace(link, target)
 
 
@@ -462,12 +486,58 @@ def whisper_files(repo: str) -> tuple[str]:
     return (WHISPER_MODELS[repo][0],)
 
 
-def whisper_path(repo: str) -> Path:
-    return cached_file(WHISPER_GGML_REPO, WHISPER_MODELS[repo][1], whisper_files(repo)[0])
+def model_download(cfg: dict[str, Any]) -> Optional[tuple[str, str, str, int, str]]:
+    """The file of the chosen speech model, as `fetch_file` takes it; None: it is inside the app."""
+    if cfg["asr_model"] == TINYASR:
+        pack = TINYASR_PACK.get(cfg["asr_language"])
+        return (TINYASR, TINYASR_REVISION, f"models/{pack}.tzf.gz", *TINYASR_PACKS[pack][1:]) if pack else None
+    name = whisper_files(cfg["asr_model"])[0]
+    return (WHISPER_GGML_REPO, WHISPER_MODELS[cfg["asr_model"]][1], name, *WHISPER_CHECKSUMS[name])
 
 
-def has_speech_model(repo: str) -> bool:
-    return has_file(whisper_path(repo), WHISPER_CHECKSUMS[whisper_files(repo)[0]][0])
+def downloaded_model(cfg: dict[str, Any]) -> Path:
+    repo, revision, name, size, _ = model_download(cfg); path = cached_file(repo, revision, name)
+    if not has_file(path, size): raise RuntimeError("The speech model is not downloaded yet")
+    return path
+
+
+def has_speech_model(cfg: dict[str, Any]) -> bool:
+    download = model_download(cfg)
+    return download is None or has_file(cached_file(*download[:3]), download[3])
+
+
+def model_downloads() -> list[tuple[str, list[str], tuple[str, str, str, int, str]]]:
+    """Every speech model Speechi downloads: the value of `asrModel`, the languages of a TinyASR model, and what `model_download` says."""
+    models = [(model, []) for model in WHISPER_MODELS] + [(TINYASR, languages.split()) for languages, *_ in TINYASR_PACKS.values()]
+    return [(model, languages, model_download({"asr_model": model, "asr_language": (languages or [""])[0]})) for model, languages in models]
+
+
+def deletable_files(repo: str, revision: str, name: str, _size: int, sha256: str) -> list[Path]:
+    """What of a model may go from the cache, which other programs use too: the link at our revision, its file, a download that broke off."""
+    link = cached_file(repo, revision, name); folder = cached_file(repo, revision, "").parents[1]
+    blob = folder / "blobs" / sha256; partial = blob.with_name(f"{sha256}.speechi-partial")
+    # Somebody else's too: the file lies in the store that all repositories share, or another revision links to it.
+    is_shared = blob.is_symlink() or any(path != link and path.is_symlink() and path.resolve() == blob.resolve()
+                                         for path in (folder / "snapshots").rglob("*"))
+    return [path for path in ([partial] if is_shared else [link, blob, partial]) if path.is_symlink() or path.is_file()]
+
+
+def downloaded_models(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """The models that take up space, with the bytes that deleting each of them gives back."""
+    chosen, found = model_download(cfg), []
+    for model, languages, download in model_downloads():
+        size = sum(file_size(path) for path in deletable_files(*download) if not path.is_symlink())
+        is_complete, is_chosen = has_file(cached_file(*download[:3]), download[3]), download == chosen
+        if size and (is_complete or not is_chosen):  # otherwise it is just being downloaded
+            found.append({"file": download[2], "model": model, "languages": languages, "size": size, "complete": is_complete, "inUse": is_chosen})
+    return found
+
+
+def delete_model(cfg: dict[str, Any], file: Any) -> None:
+    """`file` is only compared with the names we know, never used as a path. The chosen model stays."""
+    for _, _, download in model_downloads():
+        if download[2] == file and download != model_download(cfg):
+            for path in deletable_files(*download): path.unlink(missing_ok=True)
 
 
 def load_native(path: Path = NATIVE_LIB):
@@ -492,9 +562,7 @@ class WhisperASR:
         with self._lock:
             if self.ctx is not None: return
             if self.native is None: self.native = load_native()
-            repo = self.cfg["asr_model"]
-            if not self.model_dir and not has_speech_model(repo): raise RuntimeError("The speech model is not downloaded yet")
-            model = Path(self.model_dir) / whisper_files(repo)[0] if self.model_dir else whisper_path(repo)
+            model = Path(self.model_dir) / whisper_files(self.cfg["asr_model"])[0] if self.model_dir else downloaded_model(self.cfg)
             ctx = self.native.sw_load(str(model).encode(), 1)
             if not ctx: raise RuntimeError(f"Could not load Whisper model {model}")
             self.ctx = ctx
@@ -517,15 +585,83 @@ class WhisperASR:
         return text
 
 
+def load_tinyasr(path: Path = TINYASR_LIB):
+    """ctypes binding of the C API of TinyASR (include/tinyasr.h)."""
+    import ctypes
+    lib = ctypes.CDLL(str(path)); text, handle, size, number = ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32
+    for name, result, *arguments in [
+        ("tinyasr_load_file", handle, text, text, text, size), ("tinyasr_load", handle, text, size, text, size, text, size),
+        ("tinyasr_set_threads", None, handle, number), ("tinyasr_free", None, handle),
+        ("tinyasr_session_new", handle, handle, text, handle, number, ctypes.c_int, text, size),
+        ("tinyasr_session_push", text, handle, handle, size), ("tinyasr_session_finish", text, handle), ("tinyasr_session_free", None, handle),
+    ]:
+        function = getattr(lib, name); function.restype, function.argtypes = result, arguments
+    return lib
+
+
+class TinyASR:
+    """TinyASR on the CPU with the model of one language; the same methods as `WhisperASR`.
+
+    It decodes through the library's live session, in pieces of 100 ms: the whole-file pass is 4 times faster but leaves out a passage in
+    another language. With `low_cpu` (the 1 below) the session takes half the time for the same text.
+    """
+    PIECE = SAMPLE_RATE // 10
+
+    def __init__(self, cfg: dict[str, Any]):
+        self.cfg, self.language = cfg, cfg["asr_language"]
+        self.native = self.models = None; self._lock = threading.Lock()
+
+    def _ensure(self) -> None:
+        import ctypes
+        with self._lock:
+            if self.models is not None: return
+            if self.native is None: self.native = load_tinyasr()
+            problem = ctypes.create_string_buffer(512); turkish, pauses = TINYASR_LIB.with_name("tr-az.tzf"), TINYASR_LIB.with_name("silero_vad.onnx")
+            if model_download(self.cfg) is None:
+                models = self.native.tinyasr_load_file(str(turkish).encode(), str(pauses).encode(), problem, len(problem))
+            else:
+                model, detector = gzip.decompress(downloaded_model(self.cfg).read_bytes()), pauses.read_bytes()
+                models = self.native.tinyasr_load(model, len(model), detector, len(detector), problem, len(problem))  # copies both
+            if not models: raise RuntimeError(f"Could not load TinyASR: {problem.value.decode(errors='replace')}")
+            self.native.tinyasr_set_threads(models, TINYASR_THREADS)
+            self.models = models
+            atexit.register(self.close)
+
+    def close(self) -> None:
+        with self._lock:
+            models, self.models = self.models, None
+            if models is not None: self.native.tinyasr_free(models)
+
+    def decode(self, audio: np.ndarray) -> str:
+        import ctypes
+        self._ensure()
+        pcm = np.ascontiguousarray(audio, dtype=np.float32); words: list[dict[str, Any]] = []; problem = ctypes.create_string_buffer(512)
+        with self._lock:
+            session = self.native.tinyasr_session_new(self.models, self.language.encode(), None, 0, 1, problem, len(problem))
+            if not session: raise RuntimeError(f"TinyASR transcription failed: {problem.value.decode(errors='replace')}")
+            try:
+                answers = [self.native.tinyasr_session_push(session, pcm.ctypes.data + start * pcm.itemsize, min(self.PIECE, len(pcm) - start))
+                           for start in range(0, len(pcm), self.PIECE)]
+                for answer in answers + [self.native.tinyasr_session_finish(session)]:
+                    for event in json.loads(answer or b"[]"):
+                        if event["type"] == "commit": words += event["words"]
+            finally: self.native.tinyasr_session_free(session)
+        text = "".join(word["text"] if word.get("join") else " " + word["text"] for word in words).strip()
+        # It marks a sentence that goes on after the pause with "..."; the next segment brings the rest.
+        text = re.sub(r"(\.\.\.|…)$", "", text)
+        if len(text) > 20_000: raise RuntimeError("Transcription output exceeded 20000 characters")
+        return text
+
+
 class SpeechModels:
     """What the inference thread asks for a text."""
     def __init__(self, cfg: dict[str, Any], whisper=None):
-        self.whisper = whisper or WhisperASR(cfg)
+        self.whisper = whisper or (TinyASR(cfg) if cfg["asr_model"] == TINYASR else WhisperASR(cfg))
         self.last_engine: Optional[str] = None
 
     def transcribe(self, wav_path: str) -> tuple[str, str]:
         text = self.whisper.decode(read_wav(wav_path))
-        self.last_engine = "whisper"
+        self.last_engine = "tinyasr" if isinstance(self.whisper, TinyASR) else "whisper"
         return text if re.search(r"\w", text) else "", self.whisper.language  # only punctuation is no text
 
     def preload(self) -> None:
@@ -1036,23 +1172,29 @@ def read_json_line(stream, sink: EventSink, required=False) -> Optional[dict[str
 class SpeechModel:
     """Makes the chosen speech model available: `ready` at once when it is there, otherwise after its download."""
     def __init__(self, controller: Controller):
-        self.controller, self.sink, self.repo = controller, controller.sink, controller.cfg["asr_model"]
+        self.controller, self.sink = controller, controller.sink
         self.thread: Optional[threading.Thread] = None
 
     def start(self) -> None:
-        if has_speech_model(self.repo):
+        if has_speech_model(self.controller.cfg):
             self.controller.announce_ready()
             threading.Thread(target=self.controller.models.preload, name="speechi-whisper-preload", daemon=True).start()
         elif not (self.thread and self.thread.is_alive()):
             self.controller.leftovers()  # deletes what is not to be kept also when there will be no model
             self.thread = threading.Thread(target=self._download, name="speechi-model-download", daemon=True); self.thread.start()
 
-    def _download(self) -> None:
-        name = whisper_files(self.repo)[0]; size, checksum = WHISPER_CHECKSUMS[name]
-        self.sink.send({"event": "model", "state": "downloading"})
+    def tell_downloaded(self, delete: Any = None) -> None:
+        """The list for the app, after deleting the file `delete`."""
         try:
-            fetch_file(WHISPER_GGML_REPO, WHISPER_MODELS[self.repo][1], name, size, checksum,
-                       lambda done: self.sink.send({"event": "model_progress", "done": done, "total": size}))
+            if delete is not None: delete_model(self.controller.cfg, delete)
+        except OSError as error: note(f"a speech model was not deleted: {error_name(error)}")
+        self.sink.send({"event": "models", "models": downloaded_models(self.controller.cfg)})
+
+    def _download(self) -> None:
+        download = model_download(self.controller.cfg)
+        self.sink.send({"event": "model", "state": "downloading", "total": download[3]})  # before the slow first import of what downloads
+        try:
+            fetch_file(*download, lambda done: self.sink.send({"event": "model_progress", "done": done, "total": download[3]}))
         except Exception as error:
             note(f"speech model download failed: {error_name(error)}")
             self.sink.send({"event": "model", "state": "failed", "error": download_problem(error)}); return
@@ -1073,6 +1215,8 @@ def main() -> int:
             if controller.command: controller.command_stop("parent_gone")  # no decode may restart while atexit frees Whisper
             return 0
         if command.get("cmd") == "download_model": speech_model.start()  # again, after a failure
+        elif command.get("cmd") == "models": speech_model.tell_downloaded()
+        elif command.get("cmd") == "delete_model": speech_model.tell_downloaded(delete=command.get("file"))
         elif command: controller.handle(command)
 
 

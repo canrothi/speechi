@@ -3,7 +3,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
-VERSION="1.2.1"
+VERSION="1.3"
 BUNDLE_ID="app.speechi.mac"  # macOS ties the permissions and the saved settings to this name
 MACOS_MIN="14.0"
 
@@ -72,6 +72,34 @@ if [[ ! -f "$DYLIB" || ! -f "$STAMP" || "$(cat "$STAMP")" != "$WANT_STAMP" ]]; t
     echo "$WANT_STAMP" > "$STAMP"
 fi
 
+# TinyASR (GPL-3.0-or-later) with its Turkish model. An app with it inside is under the GPL as a whole when it is given to others
+# (THIRD_PARTY_NOTICES.md). Without cargo the app is built without it.
+TINYASR_COMMIT="39021c5372df3d311c9968583c60331e03ab097b"
+TINYASR_SRC="$BUILD_CACHE/tinyasr"
+TINYASR_OUT="$BUILD_CACHE/tinyasr-out"
+WANT_TINYASR="3 $TINYASR_COMMIT $MACOS_MIN"
+WITH_TINYASR=false
+if command -v cargo >/dev/null; then WITH_TINYASR=true; else echo "Without TinyASR: cargo (Rust) is not installed."; fi
+
+if $WITH_TINYASR && [[ "$(cat "$TINYASR_OUT/stamp" 2>/dev/null || true)" != "$WANT_TINYASR" ]]; then
+    echo "Building TinyASR..."
+    rm -rf -- "$TINYASR_SRC" "$TINYASR_OUT"
+    mkdir -p "$TINYASR_OUT"
+    git clone -q --filter=blob:none --no-checkout https://github.com/dkaraush/tinyasr.git "$TINYASR_SRC"
+    # The models of the other languages are more than 1 GB.
+    git -C "$TINYASR_SRC" sparse-checkout set --no-cone '/*' '!/models/' '/models/tr-az.tzf.gz' '/models/silero_vad.onnx.gz'
+    git -C "$TINYASR_SRC" checkout -q "$TINYASR_COMMIT"
+    MACOSX_DEPLOYMENT_TARGET="$MACOS_MIN" cargo build -q --release --features c-api \
+        --manifest-path "$TINYASR_SRC/Cargo.toml" --target-dir "$TINYASR_SRC/target"
+    # -S: without the list of object files, which names the folders of the Mac it was built on, and with them its user.
+    # Linked by clang: macOS does not load the library that cargo links itself, after install_name_tool ("mis-aligned LINKEDIT").
+    clang -dynamiclib -arch arm64 "-mmacosx-version-min=$MACOS_MIN" "-Wl,-force_load,$TINYASR_SRC/target/release/libtinyasr.a" -Wl,-S \
+        -install_name "@rpath/libspeechi_tinyasr.dylib" -o "$TINYASR_OUT/libspeechi_tinyasr.dylib"
+    for file in tr-az.tzf silero_vad.onnx; do gunzip -c "$TINYASR_SRC/models/$file.gz" > "$TINYASR_OUT/$file"; done
+    cp "$TINYASR_SRC/LICENSE" "$TINYASR_OUT/TinyASR-LICENSE.txt"
+    echo "$WANT_TINYASR" > "$TINYASR_OUT/stamp"
+fi
+
 # The app's own Python: python-build-standalone with engine/requirements-app.txt, reused until a pin or this section changes.
 PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz"
 PYTHON_SHA="608715a9847420a9928bdf8d2fb8138b85fdd688880a5f957c25513160597255"
@@ -117,6 +145,10 @@ cp assets/AppIcon.icns assets/menubar_icon_dark.png "$RESOURCES/"
 # The licences of what is inside ask for their text; the Python packages bring theirs along.
 cp -R packaging/licenses "$RESOURCES/licenses"
 cp LICENSE THIRD_PARTY_NOTICES.md "$RESOURCES/licenses/"
+if $WITH_TINYASR; then
+    cp "$TINYASR_OUT/libspeechi_tinyasr.dylib" "$TINYASR_OUT/tr-az.tzf" "$TINYASR_OUT/silero_vad.onnx" "$RESOURCES/"
+    cp "$TINYASR_OUT/TinyASR-LICENSE.txt" "$RESOURCES/licenses/"
+fi
 
 # Info.plist
 cat > "$CONTENTS/Info.plist" << PLIST
@@ -195,9 +227,18 @@ if $DMG; then
     mv "$APP" "$STAGE/Speechi.app"
     ln -s /Applications "$STAGE/Applications"
     cp "packaging/Read me first.txt" "$STAGE/"
-    hdiutil create -quiet -volname "Speechi $VERSION" -srcfolder "$STAGE" -format ULMO -ov "$OUT"
-    rm -rf -- "$STAGE"
+    # In two steps: made compressed at once, the image holds many MB of empty space.
+    hdiutil create -quiet -volname "Speechi $VERSION" -srcfolder "$STAGE" -format UDRO -ov "$STAGE.dmg"
+    hdiutil convert -quiet "$STAGE.dmg" -format ULMO -ov -o "$OUT"
+    rm -rf -- "$STAGE" "$STAGE.dmg"
     echo "Done: $OUT ($(du -h "$OUT" | cut -f1))"
+    if $WITH_TINYASR; then
+        # The GPL asks for the source next to the app. git archive: tar would write the name of the user into it.
+        SOURCE="$ROOT/dist/tinyasr-${TINYASR_COMMIT:0:7}-source.tar.gz"
+        git -C "$TINYASR_SRC" ls-files -t | sed -n 's/^H //p' | tr '\n' '\0' \
+            | xargs -0 git -C "$TINYASR_SRC" archive --prefix="tinyasr-${TINYASR_COMMIT:0:7}/" -o "$SOURCE" "$TINYASR_COMMIT" --
+        echo "Publish it with: $SOURCE"
+    fi
 elif $INSTALL; then
     INSTALLED="/Applications/Speechi.app"
     # Without admin rights the app lives in the user's own Applications folder; never two copies.

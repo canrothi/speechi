@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -615,6 +616,61 @@ class SpeechModelsTest(unittest.TestCase):
         self.assertEqual(len(native.loads), 1)
         broken = engine.SpeechModels(self.cfg, whisper=engine.WhisperASR(self.cfg, native=FakeNative(load_ok=False), model_dir="/m"))
         broken.preload()
+
+
+class DeleteModelTest(unittest.TestCase):
+    """What must never happen: deleting something in the shared Hugging Face cache that is not Speechi's, or the model in use."""
+    def setUp(self):
+        from huggingface_hub import constants
+        temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup); self.cache = Path(temp.name)
+        patch = mock.patch.object(constants, "HF_HUB_CACHE", str(self.cache)); patch.start(); self.addCleanup(patch.stop)
+        self.downloads = {download[2]: download for _, _, download in engine.model_downloads()}
+
+    def put(self, name, size=None, revision=None, link=None):
+        """A model as a download leaves it; the files are as large as the real ones, but empty on the disk."""
+        repo, pinned, _, full, sha256 = self.downloads[name]
+        path = engine.cached_file(repo, revision or pinned, link or name); blob = engine.cached_file(repo, pinned, "").parents[1] / "blobs" / sha256
+        for item in (path, blob): item.parent.mkdir(parents=True, exist_ok=True)
+        if size is not None: blob = blob.with_name(f"{sha256}.speechi-partial")
+        if not blob.exists():
+            with blob.open("wb") as handle: handle.truncate(size or full)
+        if size is None: path.symlink_to(os.path.relpath(blob, path.parent))
+        return {path, blob} if size is None else {blob}
+
+    def files(self): return {path for path in self.cache.rglob("*") if path.is_symlink() or path.is_file()}
+
+    def test_only_the_own_files_of_a_model_not_in_use_are_deleted(self):
+        turbo, large, small, tiny = (engine.WHISPER_MODELS[model][0] for model in
+                                     (engine.WHISPER_TURBO, engine.WHISPER_LARGE_V3, engine.WHISPER_SMALL, engine.WHISPER_TINY))
+        english, french = "models/en-ru-uk.tzf.gz", "models/fr-de.tzf.gz"
+        own = {name: self.put(name) for name in (turbo, large, english)}; own[french] = self.put(french, size=1000)
+        # Of others: the same file at another revision, a file in the shared store, other files of the same repository, other repositories.
+        self.put(small); self.put(small, revision="main-of-somebody", link="renamed.bin")
+        link, blob = sorted(self.put(tiny), key=lambda path: not path.is_symlink())
+        store = self.cache / "blobs" / "c2" / blob.name; store.parent.mkdir(parents=True); blob.rename(store); blob.symlink_to(store)
+        whisper = blob.parents[1]
+        for path in (blob.with_name("a" * 64), blob.with_name("b" * 64 + ".incomplete"), whisper / "trees" / "x.json", whisper / "refs" / "main",
+                     self.cache / "models--other--model" / "blobs" / blob.name, self.cache / "ggml-large-v3.bin"):
+            path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(b"not ours")
+        everything = self.files()
+
+        cfg = engine.normalized_config({"asrModel": engine.WHISPER_TURBO})
+        listed = {model["file"]: model for model in engine.downloaded_models(cfg)}
+        self.assertEqual({name: (model["size"], model["complete"], model["inUse"]) for name, model in listed.items()}, {
+            turbo: (874188075, True, True), large: (3095033483, True, False), english: (33400935, True, False), french: (1000, False, False)})
+        self.assertEqual(listed[english]["languages"], ["en", "ru"])
+        for name in (turbo, small, tiny, None, "", 5, "../../ggml-large-v3.bin", str(self.cache / "ggml-large-v3.bin"), "models--other--model"):
+            engine.delete_model(cfg, name); self.assertEqual(self.files(), everything, name)
+        for name in (large, english, french):
+            engine.delete_model(cfg, name); everything -= own[name]; self.assertEqual(self.files(), everything, name)
+        self.assertEqual([model["file"] for model in engine.downloaded_models(cfg)], [turbo])
+
+        # In use is what the settings say now: the Turkish TinyASR needs no download, the English one does.
+        files = self.put(english)
+        with mock.patch.object(engine, "TINYASR_LIB", self.cache / "ggml-large-v3.bin"):  # any file that is there
+            for language, left in (("ru", files), ("tr", set())):
+                engine.delete_model(engine.normalized_config({"asrModel": engine.TINYASR, "asrLanguage": language}), english)
+                self.assertEqual(files & self.files(), left)
 
 
 class FakeClock:

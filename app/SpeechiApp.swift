@@ -10,6 +10,9 @@ let WHISPER_LARGE_V3 = "openai/whisper-large-v3"
 let WHISPER_TURBO = "csukuangfj/sherpa-onnx-whisper-turbo"
 let WHISPER_SMALL = "csukuangfj/sherpa-onnx-whisper-small"
 let WHISPER_TINY = "csukuangfj/sherpa-onnx-whisper-tiny"
+/// Inside the app, unless it was built without cargo (build.sh).
+let TINYASR = "TelegramMessenger/TinyASR"
+let HAS_TINYASR = Bundle.main.url(forResource: "libspeechi_tinyasr", withExtension: "dylib") != nil
 
 struct SpeechiConfig: Codable, Equatable {
     var asrModel: String
@@ -47,7 +50,9 @@ struct SpeechiConfig: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         asrModel = try values.decodeIfPresent(String.self, forKey: .asrModel) ?? Self.default.asrModel
-        if ![WHISPER_LARGE_V3, WHISPER_TURBO, WHISPER_SMALL, WHISPER_TINY].contains(asrModel) { asrModel = Self.default.asrModel }
+        if ![WHISPER_LARGE_V3, WHISPER_TURBO, WHISPER_SMALL, WHISPER_TINY].contains(asrModel) && !(asrModel == TINYASR && HAS_TINYASR) {
+            asrModel = Self.default.asrModel
+        }
         asrLanguage = try values.decodeIfPresent(String.self, forKey: .asrLanguage) ?? Self.default.asrLanguage
         if asrLanguage != "auto" && !Self.languageCodes.values.contains(asrLanguage) {
             asrLanguage = Self.default.asrLanguage
@@ -202,6 +207,7 @@ class PythonBridge: @unchecked Sendable {
     var onExit: ((Int32) -> Void)?
     var onCaptureLive: ((String?) -> Void)?
     var onSpeechModel: ((DownloadState) -> Void)?
+    var onModels: (([DownloadedModel]) -> Void)?
     var onCommandState: ((String, String) -> Void)?
     var onCommandText: ((Int, String, Bool) -> Void)?
 
@@ -271,9 +277,14 @@ class PythonBridge: @unchecked Sendable {
                 if event == "model_progress", let done = json["done"] as? Int, let total = json["total"] as? Int {
                     self.onSpeechModel?(.running(done: done, total: total))
                 }
+                // At once: until the first progress it can take seconds, in which Speechi would look ready.
+                if event == "model", json["state"] as? String == "downloading", let total = json["total"] as? Int {
+                    self.onSpeechModel?(.running(done: 0, total: total))
+                }
                 if event == "model", json["state"] as? String == "failed" {
                     self.onSpeechModel?(.failed(json["error"] as? String ?? "The download failed"))
                 }
+                if event == "models", let models = json["models"] as? [[String: Any]] { self.onModels?(models.compactMap(DownloadedModel.init)) }
                 if event == "capture_live" { self.onCaptureLive?(json["jobId"] as? String) }
                 if event == "segment" {
                     self.onProgress?(json["stage"] as? String ?? "segment",
@@ -316,6 +327,8 @@ class PythonBridge: @unchecked Sendable {
     }
 
     func send(_ cmd: String) { send(["cmd": cmd]) }
+
+    func delete(model file: String) { send(["cmd": "delete_model", "file": file]) }
 
     func retry(jobId: String?) {
         var message: [String: Any] = ["cmd": "retry"]
@@ -392,12 +405,12 @@ class SettingsController: NSObject, NSWindowDelegate {
     private var rows: [(height: CGFloat, views: [(view: NSView, y: CGFloat)])] = []
     private var config: SpeechiConfig
 
-    static let speechModels: [(title: String, repo: String)] = [
+    nonisolated static let speechModels: [(title: String, repo: String)] = [
         ("Whisper turbo (fast, accurate, ~0.9 GB)", WHISPER_TURBO),
         ("Whisper large-v3 (full, slower, ~3.1 GB)", WHISPER_LARGE_V3),
         ("Whisper small (faster, less accurate, ~260 MB)", WHISPER_SMALL),
         ("Whisper tiny (fastest, least accurate, ~45 MB)", WHISPER_TINY),
-    ]
+    ] + (HAS_TINYASR ? [("TinyASR (small and quick, ~35 MB per language)", TINYASR)] : [])
     static let translationLanguages = [
         "English", "Turkish", "German", "French", "Spanish", "Italian",
         "Portuguese", "Dutch", "Russian", "Arabic", "Chinese", "Japanese",
@@ -475,10 +488,14 @@ class SettingsController: NSObject, NSWindowDelegate {
             asrLanguagePopup.addItem(withTitle: lang)
             asrLanguagePopup.lastItem?.representedObject = SpeechiConfig.languageCode(for: lang)
         }
-        asrLanguagePopup.addItem(withTitle: "Auto (unreliable)")
+        asrLanguagePopup.addItem(withTitle: "Auto (unreliable, only Whisper)")
         asrLanguagePopup.lastItem?.representedObject = "auto"
+        asrLanguagePopup.autoenablesItems = false
         asrLanguagePopup.selectItem(at: asrLanguagePopup.itemArray.firstIndex { ($0.representedObject as? String) == config.asrLanguage } ?? 1)
         row("Speech language:", [(asrLanguagePopup, 200)])
+        asrModelPopup.target = self
+        asrModelPopup.action = #selector(speechModelChanged)
+        speechModelChanged()
 
         // Translation and command mode; their models are not in config.json, which belongs to the engine too
         langPopup = NSPopUpButton()
@@ -547,6 +564,13 @@ class SettingsController: NSObject, NSWindowDelegate {
         shownShortcuts = shortcutPopups.map { $0.titleOfSelectedItem ?? Shortcut.off }
     }
 
+    /// TinyASR has to be told the language.
+    @objc private func speechModelChanged() {
+        let isTiny = asrModelPopup.selectedItem?.representedObject as? String == TINYASR
+        asrLanguagePopup.lastItem?.isEnabled = !isTiny
+        if isTiny && asrLanguagePopup.selectedItem === asrLanguagePopup.lastItem { asrLanguagePopup.selectItem(withTitle: "Turkish") }
+    }
+
     @objc private func save() {
         config.asrModel = asrModelPopup.selectedItem?.representedObject as? String ?? SpeechiConfig.default.asrModel
         config.asrLanguage = asrLanguagePopup.selectedItem?.representedObject as? String
@@ -583,7 +607,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private let overlay = OverlayPanel()
     private let bridge = PythonBridge()
     private var settings: SettingsController?
-    private let setup = SetupController()
+    private let permissions = PermissionsController(), downloads = DownloadsController()
     private var monitors: [Any] = []
     private let translator = Translator()
     private var isAsking = false  // whether texts may go to the provider of the translation
@@ -626,7 +650,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         setupDownloads()
         DispatchQueue.global(qos: .utility).async { PrivateFolder.deleteLeftovers() }
         Task { await CLI.readLoginPath() }  // to find the command line programs of the models
-        if Permission.isNeededOneMissing { setup.show() }
+        if Permission.isNeededOneMissing { permissions.show() }
         if !Permission.accessibility.isGiven {
             // Monitors from before the permission may stay deaf.
             Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
@@ -664,9 +688,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         retryItem.isEnabled = false
         menu.addItem(retryItem)
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Settings...", action: #selector(openSettings), keyEquivalent: ","))
-        let setupItem = NSMenuItem(title: "Permissions and Downloads...", action: #selector(openSetup), keyEquivalent: "")
-        menu.addItem(setupItem)
+        let settingsItem = NSMenuItem(title: "Settings...", action: #selector(openSettings), keyEquivalent: ",")
+        settingsItem.allowsAutomaticKeyEquivalentLocalization = false  // macOS makes Cmd+Ö of it on a Turkish keyboard
+        menu.addItem(settingsItem)
+        menu.addItem(NSMenuItem(title: "Permissions...", action: #selector(openPermissions), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Downloads...", action: #selector(openDownloads), keyEquivalent: ""))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Speechi", action: #selector(quit), keyEquivalent: "q"))
         statusItem.menu = menu
@@ -799,20 +825,24 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // — Setup and downloads —
+    // — Downloads —
 
     private func setupDownloads() {
-        setup.onRetrySpeech = { [weak self] in
+        (permissions.neighbour, downloads.neighbour) = (downloads, permissions)
+        downloads.onRetrySpeech = { [weak self] in
             guard let self else { return }
             if self.bridge.isRunning { self.bridge.send("download_model") } else { self.startEngine() }
         }
+        downloads.onListModels = { [weak self] in if let self, self.bridge.isRunning { self.bridge.send("models") } }
+        downloads.onDeleteModel = { [weak self] in if let self, self.bridge.isRunning { self.bridge.delete(model: $0) } }
+        bridge.onModels = { [weak self] in self?.downloads.models = $0 }
         bridge.onSpeechModel = { [weak self] state in
             guard let self else { return }
-            let isNews = self.setup.speechState.percent == nil  // one time per download, not after the user closed the window
-            self.setup.speechState = state
+            let isNews = self.downloads.speechState.percent == nil  // one time per download, not after the user closed the window
+            self.downloads.speechState = state
             self.isReady = false
-            if let percent = state.percent { self.setStatus("Downloading speech model: \(percent)%") } else { self.setStatus("Speech model missing: see Permissions and Downloads") }
-            if isNews || state.percent == nil, !self.setup.isVisible { self.setup.show() }
+            if let percent = state.percent { self.setStatus("Downloading speech model: \(percent)%") } else { self.setStatus("Speech model missing: see Downloads") }
+            if isNews || state.percent == nil, !self.downloads.isVisible { self.downloads.show() }
         }
     }
 
@@ -821,8 +851,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func toggleCommandMode() {
         guard bridge.isRunning else { return }
         if isCommandOn { turnOffCommandMode(); return }
-        switch setup.speechState {
-        case .running, .failed: return setup.show()  // nothing could be understood yet
+        switch downloads.speechState {
+        case .running, .failed: return downloads.show()  // nothing could be understood yet
         default: break
         }
         isCommandOn = true
@@ -919,14 +949,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func startEngine() {
         isReady = false
-        setup.speechState = .unknown  // so that a download for another model opens the Setup window again
+        downloads.speechState = .unknown  // so that a download for another model opens the window Downloads again
         setStatus("Loading model...")
 
         bridge.onReady = { [weak self] in
             guard let self else { return }
             (self.isReady, self.isAppStart) = (true, false)
-            self.setup.speechName = SettingsController.speechModels.first { $0.repo == self.config.asrModel }?.title.components(separatedBy: " (")[0] ?? ""
-            self.setup.speechState = .ready
+            self.downloads.speechName = SettingsController.speechModels.first { $0.repo == self.config.asrModel }?.title.components(separatedBy: " (")[0] ?? ""
+            self.downloads.speechState = .ready
             self.setStatus("Ready")
         }
         bridge.onStatus = { [weak self] status, _ in
@@ -1119,7 +1149,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         settings?.show()
     }
 
-    @objc private func openSetup() { setup.show() }
+    @objc private func openPermissions() { permissions.show() }
+    @objc private func openDownloads() { downloads.show() }
 
     @objc private func quit() {
         turnOffCommandMode()

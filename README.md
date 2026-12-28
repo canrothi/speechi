@@ -33,12 +33,17 @@ You need a Mac with Apple Silicon (M1 or newer) and macOS 14 or later.
    "Applications" in your home folder.
 2. Open Speechi. macOS blocks the first start, because the app is not notarized by Apple. Close the message, open System Settings > Privacy &
    Security, scroll down to the note about Speechi and click "Open Anyway". macOS may ask for an administrator's password.
-3. A window shows the download and the permissions:
+3. Two windows open. One shows the download of the speech model, the other the permissions:
    - **Microphone**: to hear you.
    - **Accessibility**: to notice the shortcuts and to put the text where you type.
    - **Screen Recording**: only for command mode, to see the screen.
 
-Speechi downloads the speech model (Whisper turbo), about 0.9 GB, at the first start. Settings offers three others, from 45 MB to 3.1 GB.
+Speechi downloads the speech model (Whisper turbo), about 0.9 GB, at the first start. Settings offers three others, from 45 MB to 3.1 GB,
+and TinyASR: small and quick, with a model of about 35 MB for each language. The Turkish one is already inside the app, another one is
+downloaded when you choose its language.
+
+The window "Downloads", in the menu of Speechi's icon, lists the downloaded speech models with their sizes. You can delete there
+the ones you do not use; a deleted one is downloaded again when you choose it.
 
 ## Privacy
 
@@ -61,11 +66,15 @@ Speechi downloads the speech model (Whisper turbo), about 0.9 GB, at the first s
 - Antigravity was slower than Claude and Codex in a first measurement, and an update of `agy` can stop it from working with Speechi.
 - The questions before a risky click know Turkish and English words. In other languages they depend on the model.
 - Whisper can invent words when a recording is very short.
+- With TinyASR you have to choose the language you speak; it has no "Auto". We have used it only in Turkish; its authors have
+  [measured the others](https://dkaraush.github.io/tinyasr/benchmark.html). It is a young project and can
+  [drop the first word of a sentence](https://github.com/dkaraush/tinyasr/issues/30).
 
 ## Build from source
 
 You need an Apple Silicon Mac, Apple's command line tools (`xcode-select --install`), `cmake` (for example `brew install cmake`) and an internet
-connection. It was last built with Swift 6.3 on macOS 26.
+connection. With [Rust](https://rustup.rs) (`cargo`) TinyASR is built in; without it the app has only Whisper.
+It was last built with Swift 6.4 on macOS 27.
 
 ```sh
 ./build.sh               # build and install to /Applications (or ~/Applications)
@@ -73,7 +82,7 @@ connection. It was last built with Swift 6.3 on macOS 26.
 ./build.sh --dmg         # build dist/Speechi-<version>.dmg
 ```
 
-The first build downloads whisper.cpp, a Python and its packages into `~/.speechi/build`; later builds use them again.
+The first build downloads whisper.cpp, TinyASR, a Python and its packages into `~/.speechi/build`; later builds use them again.
 Without a certificate the app is signed ad hoc. It works, but macOS asks for the permissions again after every new build. To avoid that, make a
 code signing certificate in Keychain Access and build with `SPEECHI_SIGN_IDENTITY="<its name>" ./build.sh`.
 
@@ -90,7 +99,8 @@ The Swift tests are programs of their own. The command for each stands at the to
 A native app (Swift, AppKit) keeps one Python process running, the engine. They exchange lines of JSON, described in
 [docs/protocol.md](docs/protocol.md).
 
-- The **engine** records, finds the pauses, and transcribes with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) on the GPU.
+- The **engine** records, finds the pauses, and transcribes with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) on the GPU or
+  [TinyASR](https://github.com/dkaraush/tinyasr) on the CPU.
 - The **app** has everything you see: shortcuts, menu, windows, pasting.
 - **Translation** is in the app (`Translation`): each one starts the chosen program anew, without tools, and ends it after the answer.
 - **Command mode** is in the app. Its eyes read the front window (`CommandEyes`), a model writes a plan, one step per line (`CommandModels`), the runner checks
@@ -112,4 +122,11 @@ written anew. [docs/windows.md](docs/windows.md) says what is what and where to 
 
 ## Licence
 
-[MIT](LICENSE). What Speechi contains and downloads has its own licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The code in this repository is under the [MIT licence](LICENSE).
+
+The app in the DMG also contains TinyASR, which is under the GPL-3.0-or-later. That is why **the app as a whole is under the
+[GPL-3.0-or-later](https://www.gnu.org/licenses/gpl-3.0.html)**: you may use it for anything, and whoever passes it on, changed or not, has to
+offer its source under the same licence. The source of a release is this repository at its tag, and the TinyASR archive next to the DMG. An app
+built without `cargo` has no TinyASR in it and nothing under the GPL.
+
+What Speechi contains and downloads has its own licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

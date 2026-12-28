@@ -1,6 +1,12 @@
 # Third-party notices
 
-Speechi itself is under the MIT licence (`LICENSE`). It contains and downloads work of others, listed here.
+Speechi's own code is under the MIT licence (`LICENSE`). It contains and downloads work of others, listed here.
+
+One of them, TinyASR, is under the GPL-3.0-or-later. **An app with TinyASR inside, such as the one in the DMG, is therefore under the
+GPL-3.0-or-later as a whole**, without any warranty; the text is `TinyASR-LICENSE.txt`. Its source: https://github.com/canrothi/speechi at the
+tag of the version, with the TinyASR archive of the same release. `build.sh` names the exact version of whisper.cpp and Python and where they
+come from, `engine/requirements-app.txt` those of the Python packages.
+
 The app carries the licence texts: `Speechi.app/Contents/Resources/licenses` (in this repository `packaging/licenses`), and for the Python
 packages the `*.dist-info/licenses` folders in `Contents/Resources/python/lib/python3.12/site-packages`.
 
@@ -11,6 +17,10 @@ packages the `*.dist-info/licenses` folders in `Contents/Resources/python/lib/py
 | What | Version | Licence | Text |
 |---|---|---|---|
 | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) with ggml, built into `libspeechi_whisper.dylib` | 1.9.5 | MIT, (c) 2023-2026 The ggml authors | `whisper.cpp.txt` |
+| [TinyASR](https://github.com/dkaraush/tinyasr), `libspeechi_tinyasr.dylib`, and its Turkish model `tr-az.tzf` | commit `39021c5` | GPL-3.0-or-later | `TinyASR-LICENSE.txt` |
+| [Silero VAD](https://github.com/snakers4/silero-vad), the model `silero_vad.onnx`, taken from TinyASR | | MIT, (c) 2020-present Silero Team | `silero-vad.txt` |
+
+TinyASR is unchanged. Its authors trained its models mainly on [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (CC BY 3.0).
 
 ggml contains a function based on [YaRN](https://github.com/jquesnelle/yarn): MIT, (c) 2023 Jeffrey Quesnelle and Bowen Peng.
 
@@ -72,6 +82,7 @@ From Hugging Face:
 | What | From | Licence |
 |---|---|---|
 | Whisper models in ggml format | [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) | MIT there; OpenAI's own pages say MIT (large-v3-turbo) and Apache-2.0 (large-v3, small, tiny) |
+| TinyASR models for languages other than Turkish | [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) | GPL-3.0 |
 
 ## Used, but neither contained nor downloaded
 

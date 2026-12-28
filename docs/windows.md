@@ -10,6 +10,7 @@ Nothing here has been tried on Windows. What the Mac version does is read from i
 | Engine | `engine/speechi_engine.py` | Python: recording, jobs, retry, downloads. A few places need work, see below. |
 | Finding the pauses | `Segmenter` in the engine | Only numpy. Its tests come with it. |
 | Speech recognition | `engine/speechi_whisper.c`, whisper.cpp | The C code has three functions. whisper.cpp has other backends than Metal. The model files are the same. |
+| Speech recognition, small | [TinyASR](https://github.com/dkaraush/tinyasr), class `TinyASR` in the engine | Rust without dependencies, with a C API; runs on the CPU. It is GPL-3.0-or-later: an app with it inside has to be given out under the GPL. Without it, MIT is enough. |
 | Prompts and step language of command mode | `CommandPrompt`, `Step` in `app/CommandRunner.swift` | Text and rules. The prompt speaks of a Mac and of Mac shortcuts, so it needs changes and new tests. |
 | Rules of command mode | `Risk`, `Dictation`, `LineLookup`, `CommandRunner` in the same file | When to ask, whose words are typed, what "click 4 Save" means. Swift, but only with Foundation. |
 | Talking to Claude Code, Codex and Antigravity | `app/CommandModels.swift` | The arguments that switch off tools and saving, and the messages. Also only Foundation. |

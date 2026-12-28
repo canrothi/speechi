@@ -16,13 +16,14 @@ Python of the user gets in and nothing is written into the signed bundle. The te
 `./build.sh --no-install` builds and signs the bundle without copying it into
 `/Applications`. The build also compiles whisper.cpp v1.9.5 (Metal) plus `engine/speechi_whisper.c` into
 `libspeechi_whisper.dylib` (cached in `~/.speechi/build`, copied next to `speechi_engine.py` in the bundle and signed
-with the app identity); the engine loads it through `ctypes`.
+with the app identity); the engine loads it through `ctypes`. With `cargo` installed it also builds TinyASR into
+`libspeechi_tinyasr.dylib` and puts it into the bundle with its model `tr-az.tzf` and `silero_vad.onnx`.
 
 ## Configuration and commands
 
 The user-facing configuration keys are `asrModel` (default
 `csukuangfj/sherpa-onnx-whisper-turbo`; alternatives
-`openai/whisper-large-v3`, `csukuangfj/sherpa-onnx-whisper-small` and `csukuangfj/sherpa-onnx-whisper-tiny`), `asrLanguage` (a two-letter
+`openai/whisper-large-v3`, `csukuangfj/sherpa-onnx-whisper-small` and `csukuangfj/sherpa-onnx-whisper-tiny`; in a bundle with TinyASR also `TelegramMessenger/TinyASR`), `asrLanguage` (a two-letter
 code, default `tr`, or `auto`) and `keepRecordings`. An unknown `asrModel` falls back to Whisper-turbo; an
 unsupported `asrLanguage` falls back to `tr`. `translateLang` belongs to the app: a change needs no new engine. Every other key, also of an
 older version, is ignored. The old
@@ -55,12 +56,20 @@ Commands:
   speech does. No event answers it; it does nothing while the mode is off.
 
 - `{"cmd":"download_model"}` tries the download of the speech model again after `model` said `failed`.
+- `{"cmd":"models"}` asks for the downloaded speech models; `{"cmd":"delete_model","file":"..."}` deletes one, named as in that list. Both are
+  answered by `models` (see Downloads).
 
 ## Downloads
 
-Speech model: `{"event":"model","state":"downloading"|"downloaded"|"failed","error":"..."}` and, twice a second and not in
+Speech model: `{"event":"model","state":"downloading"|"downloaded"|"failed","total":bytes,"error":"..."}` (`total` only with `downloading`, which comes
+before anything slow, so that the app can show the download at once; `error` only with `failed`) and, twice a second and not in
 `engine.log`, `{"event":"model_progress","done":bytes,"total":bytes}`. The file goes into the Hugging Face cache; a broken download
 continues in `<sha256>.speechi-partial`, and the file gets its name only after its size and SHA-256 were right.
+
+`{"event":"models","models":[{"file":"ggml-large-v3.bin","model":"openai/whisper-large-v3","languages":[],"size":bytes,"complete":true,"inUse":false}]}`:
+`model` is a value of `asrModel`, `languages` those a TinyASR model is used for, `size` what deleting it gives back, `complete` is false for a
+download that broke off. The cache belongs to other programs too, so only the files of `WHISPER_CHECKSUMS` and `TINYASR_PACKS` at their pinned revisions
+are listed and deleted, and not when another revision or the shared store of the cache has the same file. The chosen model (`inUse`) is never deleted.
 
 ## Translation
 
@@ -96,7 +105,7 @@ place in the code, never its message.
 ## Events and recovery
 
 Dictation: there is no live preview and no `partial` event: the text is pasted once, when it is final. `transcribed` segment events and checkpoints carry
-`engine` (`whisper`; older jobs also have other names).
+`engine` (`whisper` or `tinyasr`; older jobs also have other names).
 
 `status` events use `ready`, `recording`, `processing`, `retrying`, or
 `cancelled`. `capture_live` (`{"event":"capture_live","jobId":"..."}`) is emitted once per dictation as soon as the microphone delivers non-zero audio (or after 450 ms of zeros for a muted input), so the UI shows the recording indicator only when audio is flowing. `segment` events identify `jobId`, `segmentId`, and stage
@@ -145,6 +154,10 @@ names so existing `config.json` files keep working. Files come from the HF cache
 missing (see Downloads). The native context is freed at engine exit (`atexit`); ggml aborts at process exit if a Metal context is
 still alive. A Whisper output
 without a letter or digit is an empty text.
+
+With TinyASR selected, the engine decodes on the CPU (4 threads) through the library's live session, in pieces of 100 ms, in the language
+`asrLanguage` (`auto` = `tr`: the library has to be told). The Turkish model is in the bundle; those of the other languages (`TINYASR_PACKS`, some hold several)
+come from HF `TelegramMessenger/TinyASR` at a pinned revision, are kept compressed in the cache and unpacked in memory. The whole-file call of the library is faster but leaves out a passage in another language.
 
 `sourceLanguage` is the configured
 language code (empty for `auto`).

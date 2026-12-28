@@ -13,12 +13,15 @@ For Macs with Apple Silicon (M1 or newer) and macOS 14 or later.
    macOS may ask for the password of an administrator. If you have no admin rights, ask your IT.
 
 3. PERMISSIONS AND DOWNLOADS
-   A window opens. It shows the download of the speech model (about 0.9 GB, once), the shortcuts
-   and three permissions:
+   Two windows open. "Downloads" shows the download of the speech model (about 0.9 GB, once),
+   "Permissions" the shortcuts and three permissions:
      Microphone         to hear you
      Accessibility      to notice the shortcuts and to put the text where you type
      Screen Recording   only for command mode, to see the screen
-   Later you find this window and the Settings in the menu of Speechi's icon in the menu bar.
+   In Settings you can choose TinyASR instead, a small and quick model: Turkish is already inside,
+   every other language is a download of about 35 MB. In "Downloads" you can delete the
+   models that you do not use.
+   Later you find both windows and the Settings in the menu of Speechi's icon in the menu bar.
 
 TRANSLATION AND COMMAND MODE need Claude Code, Codex or Google Antigravity (agy), installed and
 signed in with your own account, and the internet. Choose which one in Settings; it also shows a
@@ -36,3 +39,9 @@ WHERE YOUR DATA GOES
    Speechi asks Claude and Codex to save nothing on your Mac. Antigravity always saves: in a
    private folder that Speechi deletes afterwards, or at its next start after a crash.
    The speech model is downloaded from Hugging Face, without a login.
+
+LICENCE
+   This app is free software under the GNU General Public License, version 3 or later, without any
+   warranty: Speechi's own code is MIT, TinyASR inside it is GPL. The source is on the page of this
+   version at https://github.com/canrothi/speechi/releases. The licence texts are inside the app,
+   in Contents/Resources/licenses.
